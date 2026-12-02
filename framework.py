@@ -68,6 +68,10 @@ class DesktopserverFramework(sgtk.platform.Framework):
         The server only processes requests from the currently authenticated user on the
         current site (protocol v2). Protocol v1 requests are rejected.
 
+        On a site that doesn't support encrypted (shotgunlocalhost) browser integration,
+        the server is only started when ``allow_unencrypted`` is set in the
+        ``[BrowserIntegration]`` section of ``toolkit.ini``.
+
         :param str host: Host for which we desire to answer requests.
         :param int user_id: Id of the user for which we desire to answer requests.
         :param parent: Parent widget for any pop-ups to show during initialization.
@@ -118,7 +122,25 @@ class DesktopserverFramework(sgtk.platform.Framework):
                 self.__retrieve_certificates_from_shotgun()
                 keys_path = self._get_shotgunlocalhost_keys_folder()
                 encrypt = True
+            elif not self._settings.allow_unencrypted:
+                # Without encryption, requests are only checked against the Origin
+                # header and user id that the client sends, which any local process
+                # can forge. See SG-48071.
+                self.logger.warning(
+                    "The browser integration was not started because this site "
+                    "doesn't support encrypted browser integration. To start it "
+                    "anyway, set allow_unencrypted=1 in the [BrowserIntegration] "
+                    "section of toolkit.ini."
+                )
+                self._integration_enabled = False
+                self.__warn_unencrypted_not_started(parent)
+                return
             else:
+                self.logger.warning(
+                    "The browser integration is running without encryption because "
+                    "allow_unencrypted is set in toolkit.ini. Any program on this "
+                    "computer can send it requests."
+                )
                 self.__ensure_certificate_ready(regenerate_certs=False, parent=parent)
                 keys_path = self._settings.certificate_folder
                 encrypt = False
@@ -374,6 +396,23 @@ class DesktopserverFramework(sgtk.platform.Framework):
                 ),
             )
         # On Linux there's no need to prompt. It's all silent.
+
+    def __warn_unencrypted_not_started(self, parent):
+        """
+        Tell the user that the browser integration was not started because the site
+        doesn't support encryption.
+        """
+        from sgtk.platform.qt import QtGui
+
+        QtGui.QMessageBox.warning(
+            parent,
+            "Flow Production Tracking browser integration",
+            "The browser integration is turned off because this site doesn't support "
+            "encrypted browser integration. Toolkit actions and local file links "
+            "won't work from the Flow Production Tracking website.\n"
+            "\n"
+            "Please contact your administrator.",
+        )
 
     def __is_64bit_python(self):
         """

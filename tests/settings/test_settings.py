@@ -10,7 +10,7 @@
 
 import os
 import sys
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from base_test import TestDesktopServerFramework
 from tank_test.tank_test_base import setUpModule  # noqa
@@ -41,6 +41,7 @@ class TestFrameworkWithUserSettings(ShotgunTestBase):
         self.assertEqual(settings.port, 9000)
         self.assertEqual(settings.certificate_folder, None)
         self.assertEqual(settings.integration_enabled, True)
+        self.assertEqual(settings.allow_unencrypted, False)
         self.assertDictEqual(settings.host_aliases, {})
 
     def test_browser_integration_settings(self):
@@ -52,6 +53,7 @@ class TestFrameworkWithUserSettings(ShotgunTestBase):
                 "port": 9001,
                 "certificate_folder": "/a/b/c",
                 "enabled": False,
+                "allow_unencrypted": True,
             }
         )
 
@@ -59,6 +61,7 @@ class TestFrameworkWithUserSettings(ShotgunTestBase):
         self.assertEqual(settings.port, 9001)
         self.assertEqual(settings.certificate_folder, "/a/b/c")
         self.assertEqual(settings.integration_enabled, False)
+        self.assertEqual(settings.allow_unencrypted, True)
 
     def test_host_aliases(self):
         """
@@ -84,6 +87,61 @@ class TestFrameworkWithUserSettings(ShotgunTestBase):
                 "site.without.aliases": [""],
             },
         )
+
+
+class TestUnencryptedOptIn(TestDesktopServerFramework):
+    """
+    Tests for SG-48071: on a site without encrypted browser integration, the server
+    only starts when allow_unencrypted is set.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.module = Mock()
+        self.module.Settings.return_value = SealedMock(
+            allow_unencrypted=False,
+            certificate_folder="/a/b/c",
+            dump=Mock(),
+            host_aliases={},
+            integration_enabled=True,
+            port=9000,
+        )
+        self.framework.import_module = Mock(return_value=self.module)
+        self.framework._site_supports_shotgunlocalhost = Mock(return_value=False)
+        qt_patcher = patch.object(sgtk.platform.qt, "QtGui")
+        self.message_box = qt_patcher.start().QMessageBox
+        self.addCleanup(qt_patcher.stop)
+
+    def _launch(self):
+        self.framework.launch_desktop_server("https://site.shotgunstudio.com", 1)
+
+    def test_unencrypted_site_does_not_start_by_default(self):
+        self._launch()
+        self.module.Server.assert_not_called()
+        self.assertFalse(self.framework._integration_enabled)
+        self.message_box.warning.assert_called_once()
+
+    def test_unencrypted_site_starts_when_allowed(self):
+        self.module.Settings.return_value.allow_unencrypted = True
+        self._launch()
+        self.module.Server.assert_called_once()
+        self.assertFalse(self.module.Server.call_args.kwargs["encrypt"])
+        self.module.Server.return_value.start.assert_called_once()
+        self.message_box.warning.assert_not_called()
+
+    def test_encrypted_site_is_unaffected(self):
+        self.framework._site_supports_shotgunlocalhost.return_value = True
+        self.framework.shotgun._call_rpc = Mock(
+            return_value={
+                "sg_desktop_ca": "",
+                "sg_desktop_cert": "cert",
+                "sg_desktop_key": "key",
+            }
+        )
+        self._launch()
+        self.module.Server.assert_called_once()
+        self.assertTrue(self.module.Server.call_args.kwargs["encrypt"])
+        self.message_box.warning.assert_not_called()
 
 
 class TestAliasesLookup(TestDesktopServerFramework):
