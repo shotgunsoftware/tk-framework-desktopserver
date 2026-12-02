@@ -26,6 +26,7 @@ class Settings(object):
     port=9000
     debug=1
     certificate_folder=/path/to/the/certificate
+    allow_unencrypted=0
     """
 
     _DEFAULT_PORT = 9000
@@ -34,6 +35,7 @@ class Settings(object):
     _PORT_SETTING = "port"
     _CERTIFICATE_FOLDER_SETTING = "certificate_folder"
     _ENABLED = "enabled"
+    _ALLOW_UNENCRYPTED = "allow_unencrypted"
     _HOST_ALIASES = "HostAliases"
 
     def __init__(self, default_certificate_folder):
@@ -61,6 +63,9 @@ class Settings(object):
         integration_enabled = UserSettings().get_boolean_setting(
             self._BROWSER_INTEGRATION, self._ENABLED
         )
+        allow_unencrypted = UserSettings().get_boolean_setting(
+            self._BROWSER_INTEGRATION, self._ALLOW_UNENCRYPTED
+        )
 
         raw_host_aliases = {}
         if UserSettings().get_section_settings(self._HOST_ALIASES):
@@ -74,6 +79,7 @@ class Settings(object):
             certificate_folder or self._default_certificate_folder
         )
         self._integration_enabled = integration_enabled
+        self._allow_unencrypted = allow_unencrypted
 
         # Keep the raw aliases for support, but filter the settings for API users.
         self._raw_host_aliases = raw_host_aliases
@@ -109,6 +115,16 @@ class Settings(object):
         )
 
     @property
+    def allow_unencrypted(self):
+        """
+        Flag indicating if the browser integration may run on a site that doesn't
+        support encrypted (shotgunlocalhost) browser integration. ``False`` unless
+        set, since requests can't be authenticated without encryption.
+        See SG-48071.
+        """
+        return bool(self._allow_unencrypted)
+
+    @property
     def certificate_folder(self):
         """
         Path to the self-signed certificates folder.
@@ -130,6 +146,7 @@ class Settings(object):
         Dumps all the settings into the logger.
         """
         logger.debug("Integration enabled: %s" % self.integration_enabled)
+        logger.debug("Allow unencrypted: %s" % self.allow_unencrypted)
         logger.debug("Certificate folder: %s" % self.certificate_folder)
         logger.debug("Port: %d" % self.port)
         logger.debug("Host aliases: %s" % pprint.pformat(self._raw_host_aliases))
