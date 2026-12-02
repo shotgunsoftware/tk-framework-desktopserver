@@ -18,6 +18,23 @@ class ProcessManagerMac(ProcessManager):
 
     platform_name = "mac"
 
+    _executable_extensions = frozenset(
+        [
+            ".action",
+            ".app",
+            ".applescript",
+            ".command",
+            ".jar",
+            ".mpkg",
+            ".pkg",
+            ".scpt",
+            ".scptd",
+            ".terminal",
+            ".tool",
+            ".workflow",
+        ]
+    )
+
     def open(self, filepath):
         """
         Opens a file with default os association or launcher found in environments. Not blocking.
