@@ -26,6 +26,9 @@ class ProcessManagerLinux(ProcessManager):
             ".bin",
             ".desktop",
             ".jar",
+            ".py",
+            ".pyc",
+            ".pyw",
             ".run",
             ".sh",
         ]

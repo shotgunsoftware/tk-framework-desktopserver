@@ -148,6 +148,55 @@ class TestOpenRestrictions(OpenTestCase):
         exists.assert_not_called()
         self.assertNotIn(filepath, [call.args[0] for call in realpath.call_args_list])
 
+    def test_mixed_separator_unc_paths_are_rejected_without_touching_them(self):
+        # Windows treats every combination of separators as a UNC path.
+        for filepath in (
+            "//attacker/share/payload.exe",
+            "\\\\attacker\\share\\payload.exe",
+            "/\\attacker/share/payload.exe",
+            "\\/attacker\\share/payload.exe",
+            "\\\\?\\UNC\\attacker\\share\\payload.exe",
+        ):
+            with self.subTest(filepath=filepath):
+                self.assertTrue(ProcessManager._is_unc_path(filepath))
+                with patch("os.path.realpath", side_effect=os.path.realpath) as real:
+                    with patch("os.path.exists") as exists:
+                        with self.assertRaisesRegex(Exception, "local storages"):
+                            self.process_manager._verify_file_open(filepath)
+                exists.assert_not_called()
+                self.assertNotIn(filepath, [c.args[0] for c in real.call_args_list])
+
+    def test_regular_paths_are_not_unc_paths(self):
+        for filepath in ("/a/b", "C:\\a\\b", "C:/a/b", "a/b", "\\a\\b"):
+            with self.subTest(filepath=filepath):
+                self.assertFalse(ProcessManager._is_unc_path(filepath))
+
+    def test_python_scripts_ask_for_confirmation_on_every_platform(self):
+        # Python Launcher runs these when they are opened, whatever the execute bit.
+        from tk_framework_desktopserver.process_manager_linux import (
+            ProcessManagerLinux,
+        )
+        from tk_framework_desktopserver.process_manager_mac import ProcessManagerMac
+
+        for manager in (ProcessManagerLinux, ProcessManagerMac, ProcessManagerWin):
+            for extension in (".py", ".pyc", ".pyw"):
+                with self.subTest(manager=manager.__name__, extension=extension):
+                    self.assertIn(extension, manager()._get_executable_extensions())
+
+    def test_confirmation_dialog_shows_the_path_as_plain_text(self):
+        filepath = "<b>tool.command"
+        with patch("tk_framework_desktopserver.process_manager.QtGui") as qt_gui:
+            with patch("tk_framework_desktopserver.process_manager.QtCore") as qt_core:
+                dialog = qt_gui.QMessageBox.return_value
+                dialog.exec_.return_value = qt_gui.QMessageBox.Open
+                accepted = ProcessManager()._confirm_open_executable_in_main_thread(
+                    filepath
+                )
+
+        self.assertTrue(accepted)
+        self.assertIn(filepath, qt_gui.QMessageBox.call_args.args[2])
+        dialog.setTextFormat.assert_called_once_with(qt_core.Qt.PlainText)
+
     def test_storages_are_fetched_once(self):
         filepath = self._make_file(self.storage_root, "shot.ma")
         self.process_manager._verify_file_open(filepath)

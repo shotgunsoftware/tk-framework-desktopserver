@@ -237,10 +237,13 @@ class ProcessManager(object):
         """
         Check whether a path is a Windows UNC path, such as ``\\\\server\\share``.
 
+        Windows accepts either separator in any combination, so ``//server/share``
+        and ``/\\server\\share`` are UNC paths too.
+
         :param str path: Path to check.
         :returns: ``True`` if the path is a UNC path, ``False`` otherwise.
         """
-        return path.startswith(("\\\\", "//"))
+        return path.replace("/", "\\").startswith("\\\\")
 
     @staticmethod
     def _normalize_path(path):
@@ -306,6 +309,9 @@ class ProcessManager(object):
             QtGui.QMessageBox.Open | QtGui.QMessageBox.Cancel,
         )
         dialog.setDefaultButton(QtGui.QMessageBox.Cancel)
+        # The path comes from the client. Show it literally instead of as rich text,
+        # which could change how the file name and the warning are displayed.
+        dialog.setTextFormat(QtCore.Qt.PlainText)
         # The browser has the focus, so make sure the dialog is not hidden behind it.
         dialog.setWindowFlags(QtCore.Qt.WindowStaysOnTopHint | dialog.windowFlags())
         dialog.show()
