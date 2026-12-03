@@ -11,6 +11,7 @@
 import sys
 import os
 import glob
+import re
 import threading
 import time
 from .command import Command
@@ -132,7 +133,11 @@ class ProcessManager(object):
         """
         # Checked before anything touches the file system, so that a path on a
         # remote share is rejected without connecting to it.
-        if not filepath or not self._is_in_local_storage(filepath):
+        if (
+            not filepath
+            or self._has_parent_traversal(filepath)
+            or not self._is_in_local_storage(filepath)
+        ):
             raise Exception(
                 "Error opening path [%s]. Only files in one of the site's local "
                 "storages can be opened." % filepath
@@ -147,6 +152,27 @@ class ProcessManager(object):
             raise Exception(
                 "Error opening path [%s]. The user declined to open it." % filepath
             )
+
+    @staticmethod
+    def _has_parent_traversal(filepath):
+        """
+        Check whether a path has a ``..`` component.
+
+        Normalizing ``a/link/../b`` gives ``a/b``, but the OS follows ``link`` first,
+        so the file it opens can be outside the storage that was checked. Links to
+        local files never need ``..``, so such paths are rejected instead.
+
+        Separators are split on both ``/`` and ``\\``, and components made only of
+        dots and spaces count, since Windows ignores trailing spaces.
+
+        :param str filepath: Path to check.
+        :returns: ``True`` if the path has a ``..`` component, ``False`` otherwise.
+        """
+        for component in re.split(r"[\\/]", filepath):
+            component = component.strip(" ")
+            if len(component) >= 2 and set(component) == {"."}:
+                return True
+        return False
 
     def _get_storage_roots(self, refresh=False):
         """

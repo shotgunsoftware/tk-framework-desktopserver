@@ -30,6 +30,8 @@ class ProcessManagerMac(ProcessManager):
             ".py",
             ".pyc",
             ".pyw",
+            ".pyz",
+            ".pyzw",
             ".scpt",
             ".scptd",
             ".terminal",

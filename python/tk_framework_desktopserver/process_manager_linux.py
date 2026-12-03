@@ -29,6 +29,8 @@ class ProcessManagerLinux(ProcessManager):
             ".py",
             ".pyc",
             ".pyw",
+            ".pyz",
+            ".pyzw",
             ".run",
             ".sh",
         ]

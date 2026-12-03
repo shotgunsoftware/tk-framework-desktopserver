@@ -123,6 +123,61 @@ class TestOpenRestrictions(OpenTestCase):
             self.process_manager._verify_file_open(traversal)
         self.assertTrue(os.path.exists(filepath))
 
+    @posix_only
+    def test_symlink_followed_by_parent_traversal_is_rejected(self):
+        # /base/alias points to /other/nested, so /base/alias/../storage/document.txt
+        # normalizes to /base/storage/document.txt, but the OS opens
+        # /other/storage/document.txt.
+        base = self._make_folder()
+        other = self._make_folder()
+        storage = os.path.join(base, "storage")
+        os.makedirs(storage)
+        os.makedirs(os.path.join(other, "nested"))
+        os.makedirs(os.path.join(other, "storage"))
+        os.symlink(os.path.join(other, "nested"), os.path.join(base, "alias"))
+        self._make_file(os.path.join(other, "storage"), "document.txt")
+        self.set_storage_roots([storage])
+
+        filepath = os.path.join(base, "alias", "..", "storage", "document.txt")
+        self.assertTrue(os.path.exists(filepath))
+        with self.assertRaisesRegex(Exception, "local storages"):
+            self.process_manager._verify_file_open(filepath)
+
+    def test_parent_traversal_is_rejected_even_when_it_stays_in_storage(self):
+        os.makedirs(os.path.join(self.storage_root, "a"))
+        os.makedirs(os.path.join(self.storage_root, "b"))
+        self._make_file(os.path.join(self.storage_root, "b"), "shot.ma")
+        filepath = os.path.join(self.storage_root, "a", "..", "b", "shot.ma")
+        with self.assertRaisesRegex(Exception, "local storages"):
+            self.process_manager._verify_file_open(filepath)
+
+    def test_parent_traversal_detection(self):
+        for filepath in (
+            "..",
+            "../a",
+            "a/..",
+            "a/../b",
+            "a\\..\\b",
+            "a/..\\b",
+            "a/.. /b",
+            "a/.../b",
+            "C:\\a\\..\\b",
+        ):
+            with self.subTest(filepath=filepath):
+                self.assertTrue(ProcessManager._has_parent_traversal(filepath))
+        for filepath in (
+            "/a/b",
+            "a/./b",
+            "a/b..c/d",
+            "a/..b/c",
+            "a/b../c",
+            "C:\\a\\b",
+            "/a/b/file..txt",
+            "//host/share/a",
+        ):
+            with self.subTest(filepath=filepath):
+                self.assertFalse(ProcessManager._has_parent_traversal(filepath))
+
     def test_empty_path_is_rejected(self):
         for filepath in (None, ""):
             with self.assertRaisesRegex(Exception, "local storages"):
@@ -179,7 +234,7 @@ class TestOpenRestrictions(OpenTestCase):
         from tk_framework_desktopserver.process_manager_mac import ProcessManagerMac
 
         for manager in (ProcessManagerLinux, ProcessManagerMac, ProcessManagerWin):
-            for extension in (".py", ".pyc", ".pyw"):
+            for extension in (".py", ".pyc", ".pyw", ".pyz", ".pyzw"):
                 with self.subTest(manager=manager.__name__, extension=extension):
                     self.assertIn(extension, manager()._get_executable_extensions())
 

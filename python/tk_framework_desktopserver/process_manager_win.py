@@ -46,6 +46,8 @@ class ProcessManagerWin(ProcessManager):
             ".py",
             ".pyc",
             ".pyw",
+            ".pyz",
+            ".pyzw",
             ".reg",
             ".scf",
             ".scr",
