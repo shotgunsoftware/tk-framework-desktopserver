@@ -20,6 +20,22 @@ class ProcessManagerLinux(ProcessManager):
 
     platform_name = "linux"
 
+    _executable_extensions = frozenset(
+        [
+            ".appimage",
+            ".bin",
+            ".desktop",
+            ".jar",
+            ".py",
+            ".pyc",
+            ".pyw",
+            ".pyz",
+            ".pyzw",
+            ".run",
+            ".sh",
+        ]
+    )
+
     def open(self, filepath):
         """
         Opens a file with default os association or launcher found in environments. Not blocking.

@@ -11,6 +11,9 @@
 import sys
 import os
 import glob
+import re
+import threading
+import time
 from .command import Command
 
 from sgtk.platform.qt import QtGui, QtCore
@@ -88,6 +91,19 @@ class ProcessManager(object):
 
     platform_name = "unknown"
 
+    # File types that the OS runs as programs instead of opening as documents.
+    # Opening one of these requires the user's confirmation. See SG-48070.
+    _executable_extensions = frozenset()
+
+    # Minimum number of seconds between two fetches of the local storages.
+    _STORAGE_ROOTS_REFRESH_INTERVAL = 60.0
+
+    # Roots of the site's local storages for the current OS, shared by every
+    # process manager so they are only fetched from FPT once per interval.
+    _storage_roots = None
+    _storage_roots_fetch_time = 0.0
+    _storage_roots_lock = threading.Lock()
+
     def _get_toolkit_script_name(self):
         return "shotgun"
 
@@ -107,12 +123,237 @@ class ProcessManager(object):
         """
         Verify that a file can be opened.
 
+        The path must be inside one of the site's local storages, and the user must
+        confirm before a file type that runs as a program is opened. The path comes
+        from the client, so it is checked against the local storages fetched from
+        FPT, never against the ``local_storages`` sent with the request.
+
         :param filepath: String file path that should be opened.
         :raises: Exception If filepath cannot be opened.
         """
+        # Checked before anything touches the file system, so that a path on a
+        # remote share is rejected without connecting to it.
+        if (
+            not filepath
+            or self._has_parent_traversal(filepath)
+            or not self._is_in_local_storage(filepath)
+        ):
+            raise Exception(
+                "Error opening path [%s]. Only files in one of the site's local "
+                "storages can be opened." % filepath
+            )
 
         if not os.path.exists(filepath):
             raise Exception("Error opening path [%s]. Path not found." % filepath)
+
+        if self._is_executable(filepath) and not self._confirm_open_executable(
+            filepath
+        ):
+            raise Exception(
+                "Error opening path [%s]. The user declined to open it." % filepath
+            )
+
+    @staticmethod
+    def _has_parent_traversal(filepath):
+        """
+        Check whether a path has a ``..`` component.
+
+        Normalizing ``a/link/../b`` gives ``a/b``, but the OS follows ``link`` first,
+        so the file it opens can be outside the storage that was checked. Links to
+        local files never need ``..``, so such paths are rejected instead.
+
+        Separators are split on both ``/`` and ``\\``, and components made only of
+        dots and spaces count, since Windows ignores trailing spaces.
+
+        :param str filepath: Path to check.
+        :returns: ``True`` if the path has a ``..`` component, ``False`` otherwise.
+        """
+        for component in re.split(r"[\\/]", filepath):
+            component = component.strip(" ")
+            if len(component) >= 2 and set(component) == {"."}:
+                return True
+        return False
+
+    def _get_storage_roots(self, refresh=False):
+        """
+        Get the roots of the site's local storages for the current OS.
+
+        :param bool refresh: If ``True``, fetch the roots again from FPT, unless they
+            were fetched less than ``_STORAGE_ROOTS_REFRESH_INTERVAL`` seconds ago.
+        :returns: List of root paths.
+        """
+        cls = ProcessManager
+        with cls._storage_roots_lock:
+            elapsed = time.monotonic() - cls._storage_roots_fetch_time
+            if cls._storage_roots is None or (
+                refresh and elapsed >= cls._STORAGE_ROOTS_REFRESH_INTERVAL
+            ):
+                storage_key = sgtk.util.ShotgunPath.get_shotgun_storage_key()
+                storages = sgtk.platform.current_bundle().shotgun.find(
+                    "LocalStorage", [], [storage_key]
+                )
+                cls._storage_roots = [
+                    storage[storage_key]
+                    for storage in storages
+                    if storage.get(storage_key)
+                ]
+                cls._storage_roots_fetch_time = time.monotonic()
+            return cls._storage_roots
+
+    def _is_in_local_storage(self, filepath):
+        """
+        Check whether a path is inside one of the site's local storages.
+
+        :param str filepath: Path to check.
+        :returns: ``True`` if the path is inside a local storage, ``False`` otherwise.
+        """
+        roots = self._get_storage_roots()
+        if self._is_under_any_root(filepath, roots):
+            return True
+
+        # A local storage may have been added or changed since the last fetch.
+        refreshed_roots = self._get_storage_roots(refresh=True)
+        return refreshed_roots != roots and self._is_under_any_root(
+            filepath, refreshed_roots
+        )
+
+    def _is_under_any_root(self, filepath, roots):
+        """
+        Check whether a path is inside any of the given roots.
+
+        Both the path and the roots are compared as given and with symbolic links and
+        mapped drives resolved, so that a file reached through either spelling of a
+        storage is accepted.
+
+        :param str filepath: Path to check.
+        :param list roots: Root paths.
+        :returns: ``True`` if the path is inside one of the roots, ``False`` otherwise.
+        """
+        paths = [self._normalize_path(filepath)]
+        # Resolving a UNC path connects to its server, which may be the attacker's.
+        if not self._is_unc_path(filepath):
+            paths.append(self._normalize_path(os.path.realpath(filepath)))
+
+        for resolve_roots in (False, True):
+            for root in roots:
+                if resolve_roots:
+                    root = os.path.realpath(root)
+                root = self._normalize_path(root)
+                if any(self._is_path_under(path, root) for path in paths):
+                    return True
+        return False
+
+    @staticmethod
+    def _is_path_under(path, root):
+        """
+        Check whether a normalized path is a normalized root or inside it.
+
+        :param str path: Normalized path.
+        :param str root: Normalized root path.
+        :returns: ``True`` if the path is the root or inside it, ``False`` otherwise.
+        """
+        try:
+            return os.path.commonpath([path, root]) == root
+        except ValueError:
+            # Paths on different drives, or a mix of absolute and relative paths.
+            return False
+
+    @staticmethod
+    def _is_unc_path(path):
+        """
+        Check whether a path is a Windows UNC path, such as ``\\\\server\\share``.
+
+        Windows accepts either separator in any combination, so ``//server/share``
+        and ``/\\server\\share`` are UNC paths too.
+
+        :param str path: Path to check.
+        :returns: ``True`` if the path is a UNC path, ``False`` otherwise.
+        """
+        return path.replace("/", "\\").startswith("\\\\")
+
+    @staticmethod
+    def _normalize_path(path):
+        """
+        Normalize a path for comparison: absolute, with ``..`` resolved and, on
+        Windows, lowercase with backslashes.
+
+        :param str path: Path to normalize.
+        :returns: The normalized path.
+        """
+        drive, tail = os.path.splitdrive(path)
+        # "Z:" is relative to the current directory of drive Z, "Z:\" is its root.
+        if drive and not tail:
+            path = drive + os.sep
+        return os.path.normcase(os.path.abspath(path))
+
+    def _get_executable_extensions(self):
+        """
+        :returns: Set of lowercase file extensions, with the leading dot, that the OS
+            runs as programs.
+        """
+        return self._executable_extensions
+
+    def _is_extensionless_executable(self, path):
+        """
+        Check whether a file without an extension would run as a program.
+
+        :param str path: Path to an existing file.
+        :returns: ``True`` if the file would run as a program, ``False`` otherwise.
+        """
+        return os.path.isfile(path) and os.access(path, os.X_OK)
+
+    def _is_executable(self, filepath):
+        """
+        Check whether opening a path would run it as a program.
+
+        :param str filepath: Path to an existing file or folder.
+        :returns: ``True`` if opening the path would run a program, ``False`` otherwise.
+        """
+        for path in (filepath, os.path.realpath(filepath)):
+            # Bundles such as ".app" are folders, so drop any trailing separator.
+            extension = os.path.splitext(path.rstrip("/\\"))[1].lower()
+            if extension in self._get_executable_extensions():
+                return True
+            if not extension and self._is_extensionless_executable(path):
+                return True
+        return False
+
+    def _confirm_open_executable_in_main_thread(self, filepath):
+        """
+        Ask the user whether a file that runs as a program should be opened.
+
+        :param str filepath: Path of the file.
+        :returns: ``True`` if the user accepted, ``False`` otherwise.
+        """
+        dialog = QtGui.QMessageBox(
+            QtGui.QMessageBox.Warning,
+            "Flow Production Tracking browser integration",
+            "Flow Production Tracking is asking to open this file:\n\n"
+            "%s\n\n"
+            "This type of file can run programs on your computer. Only open it if "
+            "you were expecting it." % filepath,
+            QtGui.QMessageBox.Open | QtGui.QMessageBox.Cancel,
+        )
+        dialog.setDefaultButton(QtGui.QMessageBox.Cancel)
+        # The path comes from the client. Show it literally instead of as rich text,
+        # which could change how the file name and the warning are displayed.
+        dialog.setTextFormat(QtCore.Qt.PlainText)
+        # The browser has the focus, so make sure the dialog is not hidden behind it.
+        dialog.setWindowFlags(QtCore.Qt.WindowStaysOnTopHint | dialog.windowFlags())
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog.exec_() == QtGui.QMessageBox.Open
+
+    def _confirm_open_executable(self, filepath):
+        """
+        Ask the user, from the main thread, whether a file that runs as a program
+        should be opened.
+
+        :param str filepath: Path of the file.
+        :returns: ``True`` if the user accepted, ``False`` otherwise.
+        """
+        return _create_invoker()(self._confirm_open_executable_in_main_thread, filepath)
 
     def _get_full_toolkit_path(self, pipeline_config_path):
         """

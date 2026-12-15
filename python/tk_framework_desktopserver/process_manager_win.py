@@ -20,11 +20,64 @@ class ProcessManagerWin(ProcessManager):
 
     platform_name = "windows"
 
+    # Extended at run time with the extensions listed in PATHEXT.
+    _executable_extensions = frozenset(
+        [
+            ".appref-ms",
+            ".application",
+            ".bat",
+            ".cmd",
+            ".com",
+            ".cpl",
+            ".exe",
+            ".gadget",
+            ".hta",
+            ".inf",
+            ".jar",
+            ".js",
+            ".jse",
+            ".lnk",
+            ".msc",
+            ".msi",
+            ".msp",
+            ".pif",
+            ".ps1",
+            ".psm1",
+            ".py",
+            ".pyc",
+            ".pyw",
+            ".pyz",
+            ".pyzw",
+            ".reg",
+            ".scf",
+            ".scr",
+            ".sct",
+            ".url",
+            ".vb",
+            ".vbe",
+            ".vbs",
+            ".ws",
+            ".wsc",
+            ".wsf",
+            ".wsh",
+        ]
+    )
+
+    def _get_executable_extensions(self):
+        path_extensions = os.environ.get("PATHEXT", "").lower().split(";")
+        return self._executable_extensions.union(
+            extension for extension in path_extensions if extension
+        )
+
     def _get_toolkit_script_name(self):
         return "shotgun.bat"
 
     def _get_toolkit_fallback_script_name(self):
         return "tank.bat"
+
+    def _is_extensionless_executable(self, path):
+        # Windows decides what runs from the extension only.
+        return False
 
     def open(self, filepath):
         """
